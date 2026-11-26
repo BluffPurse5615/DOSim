@@ -4,7 +4,6 @@ import java.util.Properties
 
 plugins {
     id("com.android.application")
-    id("org.jetbrains.kotlin.android")
 }
 
 // Release signing is configured locally through keystore.properties,
@@ -75,14 +74,13 @@ android {
     buildTypes {
         getByName("debug") {
             // Debug uses Android's standard debug keystore automatically.
-            // The companion certificate remains an independent manifest value.
+            // companionCert is only used by src/debug/AndroidManifest.xml.
             manifestPlaceholders["companionCert"] =
                 "sha256:" + (System.getenv("COMPANION_CERT") ?: "")
         }
 
         getByName("release") {
-            isMinifyEnabled = true
-            isShrinkResources = true
+            isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -120,14 +118,6 @@ gradle.taskGraph.whenReady {
             "Release signing is not configured. Add keystore.properties " +
                     "or set the four RELEASE_* environment variables before " +
                     "building or running the Release variant."
-        )
-    }
-}
-
-kotlin {
-    compilerOptions {
-        jvmTarget.set(
-            org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_1_8
         )
     }
 }
