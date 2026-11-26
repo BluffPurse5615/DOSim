@@ -4,6 +4,7 @@ import java.util.Properties
 
 plugins {
     id("com.android.application")
+    id("org.jetbrains.kotlin.android")
 }
 
 // Release signing is configured locally through keystore.properties,
@@ -56,7 +57,7 @@ android {
         minSdk = 26
         targetSdk = 37
         versionCode = 20261013
-        versionName = "0.1.0-alpha"
+        versionName = "0.2.0-alpha"
     }
 
     signingConfigs {
@@ -98,6 +99,12 @@ android {
     }
 }
 
+kotlin {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_1_8)
+    }
+}
+
 // Do not allow an unsigned Release package if the keystore is missing.
 val launcherProjectPath = project.path
 gradle.taskGraph.whenReady {
@@ -127,4 +134,5 @@ dependencies {
     implementation(project(":resimdos-boot"))
     implementation(project(":resimdos-fs"))
     implementation(project(":resimdos-runtime"))
+    implementation("androidx.core:core-ktx:1.19.1")
 }
