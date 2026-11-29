@@ -1,6 +1,7 @@
 package com.keylerperales07.projectmountains.resimdos.runtime
 
 import com.keylerperales07.projectmountains.resimdos.fs.VirtualFileSystemException
+import com.keylerperales07.projectmountains.resimdos.runtime.asm.AsmProgram
 import com.keylerperales07.projectmountains.resimdos.runtime.shell.ShellContext
 
 /**
@@ -14,8 +15,11 @@ import com.keylerperales07.projectmountains.resimdos.runtime.shell.ShellContext
  *   línea por línea igual que un .BAT, saltándose esa línea de
  *   declaración. Así cualquier archivo, aunque su extensión sea
  *   .COM, se puede escribir como texto con comandos reales.
- *   Si no trae esa declaración, se busca en [ProgramRegistry]; si no
- *   está registrado, se usa un programa genérico de respaldo (ver
+ *   Si dice "FILETYPE=ASM", el texto es un programa en lenguaje
+ *   ensamblador y lo corre [AsmProgram]; la extensión decide el
+ *   modelo de memoria (.COM o .EXE).
+ *   Si no trae ninguna declaración, se busca en [ProgramRegistry]; si
+ *   no está registrado, se usa un programa genérico de respaldo (ver
  *   [ProgramRegistry.create]).
  */
 class ProgramLoader(
@@ -45,6 +49,30 @@ class ProgramLoader(
         return processManager.get(process.pid)!!
     }
 
+    /**
+     * Como [execute], pero el programa puede detenerse a esperar el
+     * teclado: devuelve una [ProgramSession] que, si queda esperando
+     * ([ProgramSession.isWaitingForKey]), la consola retoma con cada
+     * línea que escribe el usuario. La usa la consola; los .BAT siguen
+     * llamando a [execute] porque nadie puede teclear dentro de un lote.
+     */
+    fun launch(path: String, args: List<String>, shellContext: ShellContext): ProgramSession {
+        val process = processManager.start(path)
+        val context = ProcessContext(args, shellContext)
+
+        val program = try {
+            resolveProgram(path, shellContext)
+        } catch (e: Exception) {
+            context.writeLine(e.message ?: "Error")
+            processManager.finish(process.pid, exitCode = 1, output = context.collectedOutput())
+            return ProgramSession(processManager, process, null, context)
+        }
+
+        val session = ProgramSession(processManager, process, program, context)
+        session.begin()
+        return session
+    }
+
     private fun resolveProgram(path: String, shellContext: ShellContext): VirtualProgram {
         val format = ProgramFormat.fromPath(path)
         val fileName = path.substringAfterLast('\\')
@@ -59,20 +87,29 @@ class ProgramLoader(
             }
 
             val content = readTextOrThrow(path, shellContext)
-            if (declaresBatchType(content)) {
-                return BatchProgram(stripBatchHeader(content), this, fileName)
+            when (declaredType(content)) {
+                DeclaredType.BAT -> return BatchProgram(stripBatchHeader(content), this, fileName)
+                // El texto ASM se entrega completo, con su línea de cabecera: así los
+                // errores del parser citan el mismo número de línea que ve el usuario.
+                DeclaredType.ASM -> return AsmProgram(content, format)
+                null -> return programRegistry.create(path)
             }
-            return programRegistry.create(path)
         }
 
         throw RuntimeExecutionException.UnsupportedFormatException(path)
     }
 
-    /** La primera línea del archivo dice, sin importar mayúsculas ni espacios, "FILETYPE=BAT". */
-    private fun declaresBatchType(content: String): Boolean {
-        val firstLine = content.lineSequence().firstOrNull() ?: return false
-        val normalized = firstLine.replace(" ", "").uppercase()
-        return normalized == "FILETYPE=BAT"
+    /** Lo que el archivo declara en su primera línea con FILETYPE=. */
+    private enum class DeclaredType { BAT, ASM }
+
+    /** Lee la primera línea (sin importar mayúsculas ni espacios) y dice qué tipo declara, o null si no declara ninguno. */
+    private fun declaredType(content: String): DeclaredType? {
+        val firstLine = content.lineSequence().firstOrNull() ?: return null
+        return when (firstLine.replace(" ", "").uppercase()) {
+            "FILETYPE=BAT" -> DeclaredType.BAT
+            "FILETYPE=ASM" -> DeclaredType.ASM
+            else -> null
+        }
     }
 
     /** Quita la línea de declaración "FILETYPE=BAT", dejando solo los comandos reales. */
