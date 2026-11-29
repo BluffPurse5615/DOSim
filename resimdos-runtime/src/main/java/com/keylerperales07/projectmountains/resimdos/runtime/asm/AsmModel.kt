@@ -7,8 +7,11 @@ package com.keylerperales07.projectmountains.resimdos.runtime.asm
  * codificación a bytes, así que el tamaño real de cada instrucción no
  * se conoce. Todas ocupan una "casilla" fija; lo único que importa es
  * que el código y los datos no se pisen y que las etiquetas tengan
- * direcciones coherentes. Cuando exista OpcodeTable (Paso 2 en
- * adelante) este valor se reemplaza por el tamaño exacto de cada una.
+ * direcciones coherentes. Se reemplaza por el tamaño exacto de cada
+ * una cuando la [OpcodeTable] reciba la columna de bytes, junto con el
+ * ensamblador a bytes. Una consecuencia que ya se nota con la pila: la
+ * dirección de retorno que CALL deja guardada es la de la casilla
+ * siguiente, no un desplazamiento de bytes reales.
  */
 internal const val INSTRUCTION_SLOT_BYTES = 3
 
@@ -60,8 +63,21 @@ internal sealed class Operand {
     ) : Operand()
 }
 
-/** Instrucciones del Paso 1. Los 16 saltos condicionales comparten JCC y se distinguen por [Condition]. */
-internal enum class Op { MOV, ADD, SUB, CMP, INC, DEC, JMP, JCC, NOP, INT }
+/**
+ * Las operaciones que sabe ejecutar la máquina. Varios mnemónicos pueden
+ * llevar a la misma (SAL es SHL) y los 16 saltos condicionales comparten
+ * JCC, distinguidos por su [Condition]; la correspondencia está en la
+ * [OpcodeTable].
+ */
+internal enum class Op {
+    MOV, ADD, SUB, CMP, INC, DEC,
+    AND, OR, XOR, NOT, TEST,
+    SHL, SHR, SAR, ROL, ROR, RCL, RCR,
+    LEA, XCHG,
+    PUSH, POP, PUSHF, POPF,
+    JMP, JCC, CALL, RET,
+    NOP, INT
+}
 
 /** Condiciones de los saltos; los alias (JZ = JE, JNAE = JB...) se resuelven en el parser. */
 internal enum class Condition { O, NO, B, AE, E, NE, BE, A, S, NS, P, NP, L, GE, LE, G }
