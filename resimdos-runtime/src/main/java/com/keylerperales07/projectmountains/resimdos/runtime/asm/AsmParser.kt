@@ -24,8 +24,7 @@ internal class AsmParser {
     private class PendingCode(
         val line: Int,
         val address: Int,
-        val op: Op,
-        val condition: Condition?,
+        val entry: OpcodeEntry,
         val operands: List<RawOperand>
     )
 
@@ -121,12 +120,11 @@ internal class AsmParser {
     }
 
     private fun readInstruction(mnemonic: String, operandText: String, line: Int) {
-        val op = OPS_BY_NAME[mnemonic]
-        val condition = CONDITIONS_BY_NAME[mnemonic]
-        if (op == null && condition == null) {
+        val entry = OpcodeTable.find(mnemonic)
+        if (entry == null) {
             // Distinguir "no existe" de "existe en el 8086 pero aún no toca" ayuda a
             // saber si el error es del programa o del avance del roadmap.
-            if (mnemonic in PLANNED_WORDS) throw AsmException("Not supported yet", line)
+            if (OpcodeTable.isPending(mnemonic) || mnemonic in PLANNED_DIRECTIVES) throw AsmException("Not supported yet", line)
             throw AsmException("Unknown instruction", line)
         }
 
@@ -135,7 +133,7 @@ internal class AsmParser {
         } else {
             splitList(operandText, line).map { readOperand(it, line) }
         }
-        pendingCode += PendingCode(line, counter, op ?: Op.JCC, condition, operands)
+        pendingCode += PendingCode(line, counter, entry, operands)
         advance(INSTRUCTION_SLOT_BYTES, line)
     }
 
@@ -187,7 +185,7 @@ internal class AsmParser {
 
     private fun isKnownWord(word: String): Boolean {
         val key = word.uppercase()
-        return key in DIRECTIVES || key in OPS_BY_NAME || key in CONDITIONS_BY_NAME || key in PLANNED_WORDS
+        return key in DIRECTIVES || key in PLANNED_DIRECTIVES || OpcodeTable.find(key) != null || OpcodeTable.isPending(key)
     }
 
     // ---------------------------------------------------------------- segunda pasada
@@ -253,82 +251,9 @@ internal class AsmParser {
                 )
             }
         }
-        val width = checkShape(item, operands)
-        return Instruction(item.line, item.address, item.op, item.condition, operands, width)
+        val width = OpcodeTable.checkOperands(item.entry, operands, item.line)
+        return Instruction(item.line, item.address, item.entry.op, item.entry.condition, operands, width)
     }
-
-    /**
-     * Comprueba que los operandos sean una combinación que el 8086
-     * acepta y devuelve el ancho de la operación (8 o 16). Falla ahora,
-     * antes de ejecutar nada, para que un error de sintaxis no deje el
-     * programa a medias en pantalla.
-     */
-    private fun checkShape(item: PendingCode, operands: List<Operand>): Int {
-        val line = item.line
-        fun invalid(): Nothing = throw AsmException("Invalid operand", line)
-
-        return when (item.op) {
-            Op.NOP -> {
-                if (operands.isNotEmpty()) invalid()
-                0
-            }
-            Op.INT -> {
-                val number = (operands.singleOrNull() as? Operand.Immediate)?.value ?: invalid()
-                if (number !in 0..0xFF) invalid()
-                0
-            }
-            Op.JMP, Op.JCC -> {
-                val target = (operands.singleOrNull() as? Operand.Immediate)?.value ?: invalid()
-                if (target !in 0..0xFFFF) invalid()
-                0
-            }
-            Op.INC, Op.DEC -> {
-                val target = operands.singleOrNull() ?: invalid()
-                if (target is Operand.Immediate) invalid()
-                if (target is Operand.Register && target.register.group == RegisterGroup.SEGMENT) invalid()
-                widthOf(target) ?: invalid()
-            }
-            Op.MOV, Op.ADD, Op.SUB, Op.CMP -> {
-                if (operands.size != 2) invalid()
-                val dest = operands[0]
-                val source = operands[1]
-                if (dest is Operand.Immediate) invalid()
-                if (dest is Operand.Memory && source is Operand.Memory) invalid()
-
-                val segmentInvolved = isSegmentRegister(dest) || isSegmentRegister(source)
-                if (segmentInvolved) {
-                    // Solo MOV segmento <-> registro de 16 bits; CS no se puede escribir.
-                    if (item.op != Op.MOV) invalid()
-                    if (dest !is Operand.Register || source !is Operand.Register) invalid()
-                    if (dest.register.group == RegisterGroup.SEGMENT && source.register.group == RegisterGroup.SEGMENT) invalid()
-                    if (dest.register.group == RegisterGroup.GENERAL8 || source.register.group == RegisterGroup.GENERAL8) invalid()
-                    if (dest.register == RegisterName.CS) invalid()
-                    return 16
-                }
-
-                val destWidth = widthOf(dest)
-                val sourceWidth = widthOf(source)
-                // Memoria con inmediato y sin BYTE/WORD PTR es ambiguo: el 8086 no puede adivinar el tamaño.
-                val width = destWidth ?: sourceWidth ?: invalid()
-                if (destWidth != null && sourceWidth != null && destWidth != sourceWidth) invalid()
-
-                if (source is Operand.Immediate) {
-                    val allowed = if (width == 8) -0x80..0xFF else -0x8000..0xFFFF
-                    if (source.value !in allowed) invalid()
-                }
-                width
-            }
-        }
-    }
-
-    private fun widthOf(operand: Operand): Int? = when (operand) {
-        is Operand.Register -> operand.register.width
-        is Operand.Memory -> operand.width
-        is Operand.Immediate -> null
-    }
-
-    private fun isSegmentRegister(operand: Operand): Boolean =
-        operand is Operand.Register && operand.register.group == RegisterGroup.SEGMENT
 
     // ---------------------------------------------------------------- lectura de operandos
 
@@ -467,38 +392,10 @@ internal class AsmParser {
 
         private val DIRECTIVES = setOf("ORG", "DB", "DW", "EQU")
 
-        private val OPS_BY_NAME = mapOf(
-            "MOV" to Op.MOV, "ADD" to Op.ADD, "SUB" to Op.SUB, "CMP" to Op.CMP,
-            "INC" to Op.INC, "DEC" to Op.DEC, "JMP" to Op.JMP, "NOP" to Op.NOP, "INT" to Op.INT
+        /** Directivas que la especificación promete pero los pasos siguientes del roadmap todavía no implementan. */
+        private val PLANNED_DIRECTIVES = setOf(
+            "DD", "DUP", "PROC", "ENDP", "SEGMENT", "ENDS", "ASSUME", "END", "INCLUDE", "MACRO", "ENDM"
         )
-
-        private val CONDITIONS_BY_NAME = mapOf(
-            "JO" to Condition.O, "JNO" to Condition.NO,
-            "JB" to Condition.B, "JNAE" to Condition.B, "JC" to Condition.B,
-            "JAE" to Condition.AE, "JNB" to Condition.AE, "JNC" to Condition.AE,
-            "JE" to Condition.E, "JZ" to Condition.E,
-            "JNE" to Condition.NE, "JNZ" to Condition.NE,
-            "JBE" to Condition.BE, "JNA" to Condition.BE,
-            "JA" to Condition.A, "JNBE" to Condition.A,
-            "JS" to Condition.S, "JNS" to Condition.NS,
-            "JP" to Condition.P, "JPE" to Condition.P,
-            "JNP" to Condition.NP, "JPO" to Condition.NP,
-            "JL" to Condition.L, "JNGE" to Condition.L,
-            "JGE" to Condition.GE, "JNL" to Condition.GE,
-            "JLE" to Condition.LE, "JNG" to Condition.LE,
-            "JG" to Condition.G, "JNLE" to Condition.G
-        )
-
-        /** Lo que la especificación v0.4 promete pero los pasos siguientes del roadmap todavía no implementan. */
-        private val PLANNED_WORDS = (
-            "XCHG LEA LDS LES XLAT PUSH POP PUSHF POPF LAHF SAHF IN OUT " +
-            "ADC SBB NEG MUL IMUL DIV IDIV CBW CWD AAA AAS AAM AAD DAA DAS " +
-            "AND OR XOR NOT TEST SHL SAL SHR SAR ROL ROR RCL RCR " +
-            "MOVSB MOVSW CMPSB CMPSW SCASB SCASW LODSB LODSW STOSB STOSW " +
-            "REP REPE REPZ REPNE REPNZ CALL RET RETF LOOP LOOPE LOOPZ LOOPNE LOOPNZ JCXZ " +
-            "INTO IRET HLT WAIT LOCK ESC CLC STC CMC CLD STD CLI STI " +
-            "DD DUP PROC ENDP SEGMENT ENDS ASSUME END INCLUDE MACRO ENDM"
-        ).split(' ').toSet()
 
         private val INDIRECT_BASES = setOf("BX", "SI", "DI")
 
