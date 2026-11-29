@@ -101,6 +101,11 @@ internal class AsmProgram(
         machine.writeRegister(RegisterName.SP, 0xFFFE)
         machine.flags = Machine.IF
 
+        // DOS deja en la cima de la pila la palabra 0000h: un RET desde el nivel principal
+        // salta a CS:0000, donde está el INT 20h del PSP, y el programa termina (la forma
+        // clásica de acabar un .COM sin llamar a ninguna interrupción).
+        machine.writeWord(COM_SEGMENT, 0xFFFE, PSP_EXIT_OFFSET)
+
         machine.writeByte(COM_SEGMENT, 0, 0xCD)
         machine.writeByte(COM_SEGMENT, 1, 0x20)
 
@@ -124,6 +129,10 @@ internal class AsmProgram(
             // máquina corra fuera del hilo principal.
             if (++steps > MAX_STEPS) throw AsmException("Program exceeded the step limit", lastLine)
 
+            // Las instrucciones no están en memoria, así que el INT 20h de PSP:0000 hay que
+            // reconocerlo por la dirección: llegar a IP = 0 equivale a ejecutarlo.
+            if (current.machine.ip == PSP_EXIT_OFFSET) return finishProgram(current)
+
             val instruction = current.image.instructionAt(current.machine.ip) ?: throw AsmException(
                 "No instruction at %04X:%04X".format(
                     current.machine.readRegister(RegisterName.CS),
@@ -134,11 +143,7 @@ internal class AsmProgram(
 
             when (current.executor.execute(instruction)) {
                 Flow.CONTINUE -> Unit
-                Flow.TERMINATE -> {
-                    current.console.finish()
-                    live = null
-                    return ProgramStep.Finished(0)
-                }
+                Flow.TERMINATE -> return finishProgram(current)
                 Flow.NEEDS_KEY, Flow.IDLE -> {
                     current.console.suspendForInput()
                     return ProgramStep.WaitingForKey
@@ -147,7 +152,16 @@ internal class AsmProgram(
         }
     }
 
+    private fun finishProgram(current: LiveProgram): ProgramStep {
+        current.console.finish()
+        live = null
+        return ProgramStep.Finished(0)
+    }
+
     companion object {
+        /** Desplazamiento del PSP donde están los bytes CD 20 (INT 20h). */
+        const val PSP_EXIT_OFFSET = 0
+
         /** Segmento donde se carga un .COM; con ORG 100h el programa queda en la dirección lineal 1100h. */
         const val COM_SEGMENT = 0x0100
 
