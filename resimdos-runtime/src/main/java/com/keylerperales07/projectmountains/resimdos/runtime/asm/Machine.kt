@@ -71,6 +71,9 @@ internal class Machine {
         const val IF = 0x0200
         const val DF = 0x0400
         const val OF = 0x0800
+
+        /** Las nueve banderas del 8086; POPF descarta el resto de los 16 bits. */
+        const val FLAG_MASK = CF or PF or AF or ZF or SF or TF or IF or DF or OF
     }
 
     val memory = ByteArray(MEMORY_SIZE)
