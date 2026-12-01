@@ -141,7 +141,11 @@ internal class AsmProgram(
             )
             lastLine = instruction.line
 
-            when (current.executor.execute(instruction)) {
+            val flow = current.executor.execute(instruction)
+            // Cada vuelta de un REP cuenta como un paso más; ver InstructionExecutor.extraWork.
+            steps += current.executor.takeExtraWork()
+
+            when (flow) {
                 Flow.CONTINUE -> Unit
                 Flow.TERMINATE -> return finishProgram(current)
                 Flow.NEEDS_KEY, Flow.IDLE -> {
