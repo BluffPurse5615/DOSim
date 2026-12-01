@@ -26,6 +26,20 @@ internal class InstructionExecutor(
     private val interrupts: InterruptHandler
 ) {
 
+    /**
+     * Vueltas de REP ejecutadas desde la última consulta. Un solo REP MOVSB con
+     * CX = 65535 hace 65535 copias dentro de UNA instrucción; el bucle de
+     * [AsmProgram] las suma a su cuenta de pasos para que el tope contra
+     * programas colgados siga midiendo trabajo real y no instrucciones.
+     */
+    private var extraWork = 0L
+
+    fun takeExtraWork(): Long {
+        val work = extraWork
+        extraWork = 0
+        return work
+    }
+
     fun execute(instruction: Instruction): Flow {
         val operands = instruction.operands
         val width = instruction.width
@@ -58,6 +72,10 @@ internal class InstructionExecutor(
             Op.NOT -> write(operands[0], width, read(operands[0], width).inv() and maskOf(width))
 
             Op.SHL, Op.SHR, Op.SAR, Op.ROL, Op.ROR, Op.RCL, Op.RCR -> shiftOrRotate(instruction)
+
+            Op.MOVS, Op.CMPS, Op.SCAS, Op.LODS, Op.STOS -> runString(instruction)
+            Op.CLD -> machine.setFlag(Machine.DF, false)
+            Op.STD -> machine.setFlag(Machine.DF, true)
 
             Op.PUSH -> pushOperand(operands[0])
             Op.POP -> write(operands[0], 16, pop())
@@ -212,6 +230,93 @@ internal class InstructionExecutor(
         machine.setFlag(Machine.AF, false)
         setResultFlags(result, width)
         return result
+    }
+
+    // ---------------------------------------------------------------- cadenas
+
+    /**
+     * Sin prefijo hace una sola vuelta. Con prefijo repite mientras CX no
+     * sea cero, descontando 1 de CX por vuelta; CMPS y SCAS además se
+     * detienen en cuanto ZF contradice al prefijo (REPE sigue mientras
+     * sean iguales, REPNE mientras sean distintos). Con CX = 0 al empezar
+     * no se hace ni una vuelta, y las banderas quedan como estaban.
+     */
+    private fun runString(instruction: Instruction) {
+        val op = instruction.op
+        val width = instruction.width
+        val repeat = instruction.repeat
+
+        if (repeat == RepeatPrefix.NONE) {
+            stringStep(op, width)
+            return
+        }
+
+        val comparing = op == Op.CMPS || op == Op.SCAS
+        while (machine.readRegister(RegisterName.CX) != 0) {
+            stringStep(op, width)
+            extraWork++
+            moveIndex(RegisterName.CX, -1)
+
+            if (comparing) {
+                val equal = machine.flag(Machine.ZF)
+                if (repeat == RepeatPrefix.WHILE_EQUAL && !equal) break
+                if (repeat == RepeatPrefix.WHILE_NOT_EQUAL && equal) break
+            }
+        }
+    }
+
+    /**
+     * Una vuelta de la instrucción de cadena. El origen es siempre DS:SI y el
+     * destino siempre ES:DI (el 8086 no permite cambiar el destino). DF decide
+     * si los índices suben (CLD) o bajan (STD) al terminar la vuelta.
+     */
+    private fun stringStep(op: Op, width: Int) {
+        val unit = if (width == 8) 1 else 2
+        val delta = if (machine.flag(Machine.DF)) -unit else unit
+        val dataSegment = machine.readRegister(RegisterName.DS)
+        val extraSegment = machine.readRegister(RegisterName.ES)
+        val source = machine.readRegister(RegisterName.SI)
+        val destination = machine.readRegister(RegisterName.DI)
+        val accumulator = if (width == 8) RegisterName.AL else RegisterName.AX
+
+        when (op) {
+            Op.MOVS -> {
+                storeMemory(extraSegment, destination, width, loadMemory(dataSegment, source, width))
+                moveIndex(RegisterName.SI, delta)
+                moveIndex(RegisterName.DI, delta)
+            }
+            Op.CMPS -> {
+                // Compara origen - destino, igual que CMP [SI], [DI] si existiera esa forma.
+                subtract(loadMemory(dataSegment, source, width), loadMemory(extraSegment, destination, width), width)
+                moveIndex(RegisterName.SI, delta)
+                moveIndex(RegisterName.DI, delta)
+            }
+            Op.SCAS -> {
+                subtract(machine.readRegister(accumulator), loadMemory(extraSegment, destination, width), width)
+                moveIndex(RegisterName.DI, delta)
+            }
+            Op.LODS -> {
+                machine.writeRegister(accumulator, loadMemory(dataSegment, source, width))
+                moveIndex(RegisterName.SI, delta)
+            }
+            Op.STOS -> {
+                storeMemory(extraSegment, destination, width, machine.readRegister(accumulator))
+                moveIndex(RegisterName.DI, delta)
+            }
+            else -> throw IllegalStateException("No es una instrucción de cadena: $op")
+        }
+    }
+
+    private fun loadMemory(segment: Int, offset: Int, width: Int): Int =
+        if (width == 8) machine.readByte(segment, offset) else machine.readWord(segment, offset)
+
+    private fun storeMemory(segment: Int, offset: Int, width: Int, value: Int) {
+        if (width == 8) machine.writeByte(segment, offset, value) else machine.writeWord(segment, offset, value)
+    }
+
+    /** Suma [delta] (puede ser negativo) a un registro de 16 bits; writeRegister recorta a 16 bits, así que SI = 0 con delta -1 da FFFFh. */
+    private fun moveIndex(register: RegisterName, delta: Int) {
+        machine.writeRegister(register, machine.readRegister(register) + delta)
     }
 
     // ---------------------------------------------------------------- desplazamientos y rotaciones
