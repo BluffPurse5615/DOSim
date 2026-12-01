@@ -6,7 +6,7 @@ package com.keylerperales07.projectmountains.resimdos.runtime.asm
  * aceptan exactamente las mismas combinaciones.
  */
 internal enum class OperandForm {
-    /** Sin operandos: NOP, PUSHF, POPF. */
+    /** Sin operandos: NOP, PUSHF, POPF, CLD, STD y las instrucciones de cadena (MOVSB, CMPSW...). */
     NONE,
 
     /** Destino (registro o memoria) y fuente (registro, memoria o inmediato): MOV, ADD, SUB, CMP, AND, OR, XOR, TEST. */
@@ -40,11 +40,18 @@ internal enum class OperandForm {
     INTERRUPT
 }
 
+/**
+ * [width] es el ancho fijo que ya dice el propio mnemónico (MOVSB = 8,
+ * MOVSW = 16); 0 si el ancho sale de los operandos. [acceptsRepeat] marca
+ * las instrucciones de cadena, las únicas que admiten REP delante.
+ */
 internal class OpcodeEntry(
     val mnemonic: String,
     val op: Op,
     val form: OperandForm,
-    val condition: Condition? = null
+    val condition: Condition? = null,
+    val width: Int = 0,
+    val acceptsRepeat: Boolean = false
 )
 
 /**
@@ -70,6 +77,10 @@ internal object OpcodeTable {
             rows += OpcodeEntry(mnemonic, op, form)
         }
 
+        fun stringRow(mnemonic: String, op: Op, width: Int) {
+            rows += OpcodeEntry(mnemonic, op, OperandForm.NONE, width = width, acceptsRepeat = true)
+        }
+
         fun jump(condition: Condition, vararg mnemonics: String) {
             for (mnemonic in mnemonics) rows += OpcodeEntry(mnemonic, Op.JCC, OperandForm.JUMP_LABEL, condition)
         }
@@ -77,6 +88,19 @@ internal object OpcodeTable {
         row("NOP", Op.NOP, OperandForm.NONE)
         row("PUSHF", Op.PUSHF, OperandForm.NONE)
         row("POPF", Op.POPF, OperandForm.NONE)
+        row("CLD", Op.CLD, OperandForm.NONE)
+        row("STD", Op.STD, OperandForm.NONE)
+
+        stringRow("MOVSB", Op.MOVS, 8)
+        stringRow("MOVSW", Op.MOVS, 16)
+        stringRow("CMPSB", Op.CMPS, 8)
+        stringRow("CMPSW", Op.CMPS, 16)
+        stringRow("SCASB", Op.SCAS, 8)
+        stringRow("SCASW", Op.SCAS, 16)
+        stringRow("LODSB", Op.LODS, 8)
+        stringRow("LODSW", Op.LODS, 16)
+        stringRow("STOSB", Op.STOS, 8)
+        stringRow("STOSW", Op.STOS, 16)
 
         row("MOV", Op.MOV, OperandForm.TWO_WAY)
         row("ADD", Op.ADD, OperandForm.TWO_WAY)
@@ -133,12 +157,22 @@ internal object OpcodeTable {
 
     /** Instrucciones del 8086 que la especificación promete pero los pasos siguientes del roadmap todavía no implementan. */
     private val pending: Set<String> = (
-            "LDS LES XLAT LAHF SAHF IN OUT " +
-                    "ADC SBB NEG MUL IMUL DIV IDIV CBW CWD AAA AAS AAM AAD DAA DAS " +
-                    "MOVSB MOVSW CMPSB CMPSW SCASB SCASW LODSB LODSW STOSB STOSW " +
-                    "REP REPE REPZ REPNE REPNZ RETF LOOP LOOPE LOOPZ LOOPNE LOOPNZ JCXZ " +
-                    "INTO IRET HLT WAIT LOCK ESC CLC STC CMC CLD STD CLI STI"
-            ).split(' ').toSet()
+        "LDS LES XLAT LAHF SAHF IN OUT " +
+        "ADC SBB NEG MUL IMUL DIV IDIV CBW CWD AAA AAS AAM AAD DAA DAS " +
+        "RETF LOOP LOOPE LOOPZ LOOPNE LOOPNZ JCXZ " +
+        "INTO IRET HLT WAIT LOCK ESC CLC STC CMC CLI STI"
+    ).split(' ').toSet()
+
+    private val repeatPrefixes = mapOf(
+        "REP" to RepeatPrefix.WHILE_EQUAL,
+        "REPE" to RepeatPrefix.WHILE_EQUAL,
+        "REPZ" to RepeatPrefix.WHILE_EQUAL,
+        "REPNE" to RepeatPrefix.WHILE_NOT_EQUAL,
+        "REPNZ" to RepeatPrefix.WHILE_NOT_EQUAL
+    )
+
+    /** Devuelve el prefijo si la palabra es REP, REPE, REPZ, REPNE o REPNZ; null si no. */
+    fun repeatPrefix(word: String): RepeatPrefix? = repeatPrefixes[word.uppercase()]
 
     fun find(mnemonic: String): OpcodeEntry? = byMnemonic[mnemonic.uppercase()]
 
@@ -157,7 +191,7 @@ internal object OpcodeTable {
         return when (entry.form) {
             OperandForm.NONE -> {
                 if (operands.isNotEmpty()) invalid()
-                0
+                entry.width
             }
 
             OperandForm.INTERRUPT -> {
