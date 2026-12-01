@@ -75,9 +75,19 @@ internal enum class Op {
     SHL, SHR, SAR, ROL, ROR, RCL, RCR,
     LEA, XCHG,
     PUSH, POP, PUSHF, POPF,
+    MOVS, CMPS, SCAS, LODS, STOS, CLD, STD,
     JMP, JCC, CALL, RET,
     NOP, INT
 }
+
+/**
+ * Prefijo de repetición de una instrucción de cadena. REP y REPE/REPZ son
+ * el mismo prefijo (F3h en el 8086) y REPNE/REPNZ el otro (F2h), así que
+ * aquí solo hay dos, más "sin prefijo". Solo CMPS y SCAS miran ZF para
+ * decidir si siguen; con MOVS, LODS y STOS cualquier prefijo repite CX
+ * veces sin condición.
+ */
+internal enum class RepeatPrefix { NONE, WHILE_EQUAL, WHILE_NOT_EQUAL }
 
 /** Condiciones de los saltos; los alias (JZ = JE, JNAE = JB...) se resuelven en el parser. */
 internal enum class Condition { O, NO, B, AE, E, NE, BE, A, S, NS, P, NP, L, GE, LE, G }
@@ -93,7 +103,8 @@ internal class Instruction(
     val op: Op,
     val condition: Condition?,
     val operands: List<Operand>,
-    val width: Int
+    val width: Int,
+    val repeat: RepeatPrefix = RepeatPrefix.NONE
 ) {
     val nextAddress: Int get() = (address + INSTRUCTION_SLOT_BYTES) and 0xFFFF
 }
