@@ -25,6 +25,7 @@ internal class AsmParser {
         val line: Int,
         val address: Int,
         val entry: OpcodeEntry,
+        val repeat: RepeatPrefix,
         val operands: List<RawOperand>
     )
 
@@ -114,12 +115,20 @@ internal class AsmParser {
             }
             else -> {
                 if (label != null) define(label, counter, line)
-                readInstruction(mnemonic, operandText, line)
+                val prefix = OpcodeTable.repeatPrefix(mnemonic)
+                if (prefix == null) {
+                    readInstruction(mnemonic, operandText, line, RepeatPrefix.NONE)
+                } else {
+                    // REP MOVSB: el prefijo y la instrucción de cadena van en la misma línea.
+                    val inner = operandText.takeWhile { !it.isWhitespace() }
+                    if (inner.isEmpty()) throw AsmException("Syntax error", line)
+                    readInstruction(inner.uppercase(), operandText.substring(inner.length).trim(), line, prefix)
+                }
             }
         }
     }
 
-    private fun readInstruction(mnemonic: String, operandText: String, line: Int) {
+    private fun readInstruction(mnemonic: String, operandText: String, line: Int, repeat: RepeatPrefix) {
         val entry = OpcodeTable.find(mnemonic)
         if (entry == null) {
             // Distinguir "no existe" de "existe en el 8086 pero aún no toca" ayuda a
@@ -127,13 +136,15 @@ internal class AsmParser {
             if (OpcodeTable.isPending(mnemonic) || mnemonic in PLANNED_DIRECTIVES) throw AsmException("Not supported yet", line)
             throw AsmException("Unknown instruction", line)
         }
+        // REP delante de algo que no es una instrucción de cadena (REP NOP) no tiene sentido.
+        if (repeat != RepeatPrefix.NONE && !entry.acceptsRepeat) throw AsmException("Syntax error", line)
 
         val operands = if (operandText.isEmpty()) {
             emptyList()
         } else {
             splitList(operandText, line).map { readOperand(it, line) }
         }
-        pendingCode += PendingCode(line, counter, entry, operands)
+        pendingCode += PendingCode(line, counter, entry, repeat, operands)
         advance(INSTRUCTION_SLOT_BYTES, line)
     }
 
@@ -185,7 +196,8 @@ internal class AsmParser {
 
     private fun isKnownWord(word: String): Boolean {
         val key = word.uppercase()
-        return key in DIRECTIVES || key in PLANNED_DIRECTIVES || OpcodeTable.find(key) != null || OpcodeTable.isPending(key)
+        return key in DIRECTIVES || key in PLANNED_DIRECTIVES || OpcodeTable.find(key) != null ||
+            OpcodeTable.isPending(key) || OpcodeTable.repeatPrefix(key) != null
     }
 
     // ---------------------------------------------------------------- segunda pasada
@@ -252,7 +264,7 @@ internal class AsmParser {
             }
         }
         val width = OpcodeTable.checkOperands(item.entry, operands, item.line)
-        return Instruction(item.line, item.address, item.entry.op, item.entry.condition, operands, width)
+        return Instruction(item.line, item.address, item.entry.op, item.entry.condition, operands, width, item.repeat)
     }
 
     // ---------------------------------------------------------------- lectura de operandos
