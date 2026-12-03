@@ -47,6 +47,24 @@ class DosClock(private val nanoClock: () -> Long = System::nanoTime) {
             )
         }
 
+    /** La fecha de hoy como números, para quien necesita el valor y no el texto (INT 21h función 2Ah). */
+    fun currentDate(): DosDate {
+        val c = now()
+        return DosDate(c.get(Calendar.YEAR), c.get(Calendar.MONTH) + 1, c.get(Calendar.DAY_OF_MONTH))
+    }
+
+    /** Día de la semana con 0 = domingo, que es como lo devuelve la función 2Ah. */
+    fun currentDayOfWeek(): Int = now().get(Calendar.DAY_OF_WEEK) - 1
+
+    /** La hora de ahora como números (INT 21h función 2Ch); las centésimas salen de los milisegundos. */
+    fun currentTime(): DosTime {
+        val c = now()
+        return DosTime(
+            c.get(Calendar.HOUR_OF_DAY), c.get(Calendar.MINUTE), c.get(Calendar.SECOND),
+            c.get(Calendar.MILLISECOND) / 10
+        )
+    }
+
     /** DATE: cambia el día y deja la hora corriendo. */
     fun setDate(date: DosDate) {
         val c = now()
