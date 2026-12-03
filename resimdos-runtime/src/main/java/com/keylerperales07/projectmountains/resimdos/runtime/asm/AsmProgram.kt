@@ -32,7 +32,8 @@ internal class AsmProgram(
         val image: ProgramImage,
         val machine: Machine,
         val executor: InstructionExecutor,
-        val console: ConsoleOutput
+        val console: ConsoleOutput,
+        val files: FcbService
     )
 
     private var live: LiveProgram? = null
@@ -71,6 +72,8 @@ internal class AsmProgram(
             // Primero lo que el programa alcanzó a imprimir, luego el error.
             console?.finish()
             context.writeLine(e.render())
+            // Un error no debe perder lo que el programa ya escribió en sus archivos.
+            live?.files?.flushAll()
             live = null
             return ProgramStep.Finished(1)
         }
@@ -82,8 +85,9 @@ internal class AsmProgram(
         loadCom(machine, image)
 
         val console = ConsoleOutput(context)
-        val interrupts = InterruptHandler(machine, console, context.keyboard)
-        return LiveProgram(image, machine, InstructionExecutor(machine, interrupts), console)
+        val files = FcbService(machine, context, COM_SEGMENT)
+        val interrupts = InterruptHandler(machine, console, context.keyboard, files, context.shellContext.clock)
+        return LiveProgram(image, machine, InstructionExecutor(machine, interrupts), console, files)
     }
 
     /**
@@ -158,6 +162,8 @@ internal class AsmProgram(
 
     private fun finishProgram(current: LiveProgram): ProgramStep {
         current.console.finish()
+        // Los archivos que el programa dejó sin cerrar se guardan igual (DOS 1.x perdía su tamaño).
+        current.files.flushAll()
         live = null
         return ProgramStep.Finished(0)
     }
